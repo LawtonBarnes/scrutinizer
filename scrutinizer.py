@@ -1606,7 +1606,7 @@ class HealthApp:
             # Full hostname for the headline below, same fallback as
             # build_health_canvas -- box title keeps the short P2-style
             # name, it's compact and already fits the border nicely.
-            target_label = (stats or {}).get("hostname", self.monitor_target).upper()
+            target_label = self._target_label(self.monitor_target, stats)
 
         # Same headline pages 0/1 show (see _page_headline), in the same
         # top-line position (row 0, above the box) -- keeps the headline
@@ -2352,7 +2352,7 @@ class HealthApp:
         canvas.fill(BLACK)
         d = self.display
         stats, fresh = self.remote_poller.get(self.monitor_target)
-        target_label = (stats or {}).get("hostname", self.monitor_target).upper()
+        target_label = self._target_label(self.monitor_target, stats)
 
         headline = f"CONTROLLING: {target_label}"
         headline_surf = d._label_font.render(headline, True, PRIMARY_COLOR)
