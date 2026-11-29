@@ -206,8 +206,8 @@ def split_screen(name):
 
 
 def is_extra_screen(name):
-    """A SPLITTER screen past 0 -- the same Pi as its screen 0, so fleet-wide
-    broadcasts (power, IDENTIFY) skip it."""
+    """A SPLITTER screen past 0 -- the same Pi as its screen 0, so the
+    fleet-wide power broadcast skips it (IDENTIFY labels every screen)."""
     return (split_screen(name) or 0) > 0
 
 # Apps that bring companions along (2026-11-28): assigning AIR METAL to
@@ -1878,8 +1878,7 @@ class HealthApp:
             except OSError:
                 failures[name] = "UNREACHABLE"
 
-        threads = [threading.Thread(target=send, args=(name, ip), daemon=True)
-                   for name, ip in PUPPETS if not is_extra_screen(name)]
+        threads = [threading.Thread(target=send, args=(name, ip), daemon=True) for name, ip in PUPPETS]
         for t in threads:
             t.start()
         for t in threads:
