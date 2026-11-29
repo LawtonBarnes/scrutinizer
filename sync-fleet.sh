@@ -153,10 +153,12 @@ for p in $PUPPETS; do
     sync_repo "$p" /opt/strings
     strings_changed=$?
     app_changed=false
+    changed_repos=" "
     for app in $(installed_apps_on "$p"); do
         sync_repo "$p" "/opt/$app"
-        if [ $? -eq 0 ] && [ "$app" = "$current_repo" ]; then
-            app_changed=true
+        if [ $? -eq 0 ]; then
+            changed_repos="$changed_repos$app "
+            [ "$app" = "$current_repo" ] && app_changed=true
         fi
     done
 
@@ -167,6 +169,29 @@ for p in $PUPPETS; do
         echo "  assigned app ($current_app) changed -- restarting via STRINGS"
         curl -s --max-time 5 -X POST -H "Content-Type: application/json" \
             -d "{\"app\":\"$current_app\"}" "http://$ip:8420/restart" > /dev/null
+    fi
+
+    # SPLITTER Pi (2026-11-28): the second HDMI port is its own STRINGS on
+    # 8421 (strings-1.service) -- see github.com/LawtonBarnes/splitter.
+    if ssh "$p" "test -d /opt/splitter/.git" 2>/dev/null; then
+        sync_repo "$p" /opt/splitter
+        if [ $? -eq 0 ]; then
+            echo "  SPLITTER changed -- restarting it"
+            ssh "$p" "sudo systemctl restart splitter"
+        fi
+        s1=$(curl -s --max-time 3 "http://$ip:8421/status" 2>/dev/null)
+        app1=$(echo "$s1" | "$PY" -c "import sys,json; print(json.load(sys.stdin).get('app') or '')" 2>/dev/null)
+        repo1="$app1"
+        if [ -n "$app1" ] && [ -n "${APP_REPO[$app1]+x}" ]; then
+            repo1="${APP_REPO[$app1]}"
+        fi
+        if [ $strings_changed -eq 0 ]; then
+            echo "  STRINGS changed -- restarting strings-1 (relaunches ${app1:-nothing})"
+            ssh "$p" "sudo systemctl restart strings-1"
+        elif [ -n "$app1" ] && [[ "$changed_repos" == *" $repo1 "* ]]; then
+            echo "  screen 1 app ($app1) changed -- restarting via STRINGS :8421"
+            curl -s --max-time 5 -X POST -H "Content-Type: application/json"                 -d "{\"app\":\"$app1\"}" "http://$ip:8421/restart" > /dev/null
+        fi
     fi
 done
 

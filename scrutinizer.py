@@ -178,10 +178,37 @@ PUPPETS = [
     ("QUAD", "192.168.68.71"),
     # HIDEF (2026-11-09): Pi 5 on the Samsung TX-T3092WH HD CRT, its
     # own rolling cart. A regular puppet, like QUAD.
-    ("HIDEF", "192.168.68.59"),
+    # SPLITTER (2026-11-28): HIDEF's two HDMI ports are two puppets --
+    # HIDEF-0 = HDMI0 (the Samsung, its normal STRINGS on 8420) and
+    # HIDEF-1 = HDMI1 (the JVC via the composite converter, a second
+    # STRINGS on 8421). Numbered like the Pi 5's own HDMI0/HDMI1 labels.
+    ("HIDEF-0", "192.168.68.59"),
+    ("HIDEF-1", "192.168.68.59"),
 ]
 MONITOR_TARGETS = ["LOCAL"] + [name for name, _ip in PUPPETS]
 PUPPET_PORT = 8420
+
+
+def puppet_port(name):
+    """STRINGS port for a PUPPETS name: SPLITTER screen N listens on 8420+N."""
+    screen = split_screen(name)
+    return PUPPET_PORT + (screen or 0)
+
+
+# Pis running SPLITTER: their PUPPETS entries are <HOST>-<screen>.
+SPLITTER_HOSTS = {"HIDEF"}
+
+
+def split_screen(name):
+    """N for a SPLITTER screen name like "HIDEF-1", else None."""
+    head, _, tail = name.rpartition("-")
+    return int(tail) if head in SPLITTER_HOSTS and tail.isdigit() else None
+
+
+def is_extra_screen(name):
+    """A SPLITTER screen past 0 -- the same Pi as its screen 0, so fleet-wide
+    broadcasts (power, IDENTIFY) skip it."""
+    return (split_screen(name) or 0) > 0
 
 # Apps that bring companions along (2026-11-28): assigning AIR METAL to
 # QUAD also puts EXITROW on P1 (port) and P3 (starboard), the side
@@ -593,7 +620,7 @@ class RemotePoller:
 
     def _poll_one(self, name, ip):
         try:
-            url = f"http://{ip}:{PUPPET_PORT}/status"
+            url = f"http://{ip}:{puppet_port(name)}/status"
             with urllib.request.urlopen(url, timeout=PUPPET_POLL_TIMEOUT_SECONDS) as resp:
                 data = json.loads(resp.read())
         except (OSError, ValueError):
@@ -808,6 +835,8 @@ def identify_wrap(lines, cols):
 HW_STATUS_LABELS = {
     "not_installed": "NOT INSTALLED HERE",
     "hardware_not_found": "HARDWARE NOT FOUND",
+    # SPLITTER screen 1+ (2026-11-28): the app can't draw on that port
+    "not_compatible": "NOT COMPATIBLE",
 }
 
 VERSION_RE = re.compile(r"""VERSION\s*=\s*['"]([^'"]+)['"]""")
@@ -1381,7 +1410,7 @@ class HealthApp:
             # Full hostname (e.g. "PUPPET-2"), not the short P2 name --
             # only available once we've actually heard from it at least
             # once, so fall back to the short name until then/if offline.
-            target_label = (stats or {}).get("hostname", self.monitor_target).upper()
+            target_label = self._target_label(self.monitor_target, stats)
             panels = self.pages[self.current_page]
 
         if offline:
@@ -1771,7 +1800,7 @@ class HealthApp:
         reason = "UNREACHABLE"
         try:
             req = urllib.request.Request(
-                f"http://{ip}:{PUPPET_PORT}/assign",
+                f"http://{ip}:{puppet_port(target)}/assign",
                 data=json.dumps({"app": cmd}).encode(),
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -1813,7 +1842,7 @@ class HealthApp:
         doesn't hold up control mode; failures are just logged."""
         for target, app in companions:
             ip = dict(PUPPETS)[target]
-            base = f"http://{ip}:{PUPPET_PORT}"
+            base = f"http://{ip}:{puppet_port(target)}"
             try:
                 with urllib.request.urlopen(f"{base}/status", timeout=2) as resp:
                     if json.loads(resp.read()).get("app") == app:
@@ -1841,7 +1870,7 @@ class HealthApp:
         def send(name, ip):
             try:
                 req = urllib.request.Request(
-                    f"http://{ip}:{PUPPET_PORT}/identify", data=data,
+                    f"http://{ip}:{puppet_port(name)}/identify", data=data,
                     headers={"Content-Type": "application/json"}, method="POST")
                 urllib.request.urlopen(req, timeout=IDENTIFY_REQUEST_TIMEOUT_SECONDS)
             except urllib.error.HTTPError as exc:
@@ -1849,7 +1878,8 @@ class HealthApp:
             except OSError:
                 failures[name] = "UNREACHABLE"
 
-        threads = [threading.Thread(target=send, args=(name, ip), daemon=True) for name, ip in PUPPETS]
+        threads = [threading.Thread(target=send, args=(name, ip), daemon=True)
+                   for name, ip in PUPPETS if not is_extra_screen(name)]
         for t in threads:
             t.start()
         for t in threads:
@@ -1940,7 +1970,7 @@ class HealthApp:
         canvas = pygame.Surface((FRAME_W, FRAME_H))
         canvas.fill(BLACK)
         where = "HERE" if self.monitor_target == "LOCAL" else f"ON {self.monitor_target}"
-        reason = "NOT INSTALLED" if hw_status == "not_installed" else "NOT READY"
+        reason = {"not_installed": "NOT INSTALLED", "not_compatible": "NOT COMPATIBLE"}.get(hw_status, "NOT READY")
         lines = [f"{cmd.upper()} {reason}", where]
         y = self.display._margin_y
         for line in lines:
@@ -2235,7 +2265,7 @@ class HealthApp:
         ip = dict(PUPPETS)[self.monitor_target]
         try:
             req = urllib.request.Request(
-                f"http://{ip}:{PUPPET_PORT}/input",
+                f"http://{ip}:{puppet_port(self.monitor_target)}/input",
                 data=json.dumps({"key": key_name}).encode(),
                 headers={"Content-Type": "application/json"},
                 method="POST",
@@ -2259,9 +2289,11 @@ class HealthApp:
         fleet or delay MP's own shutdown, which is the one that actually
         matters most to the person standing in front of the remote."""
         for name, ip in PUPPETS:
+            if is_extra_screen(name):
+                continue  # same Pi as its screen 0, which already got it
             try:
                 req = urllib.request.Request(
-                    f"http://{ip}:{PUPPET_PORT}/power",
+                    f"http://{ip}:{puppet_port(name)}/power",
                     data=json.dumps({"action": action}).encode(),
                     headers={"Content-Type": "application/json"},
                     method="POST",
@@ -2410,6 +2442,16 @@ class HealthApp:
         row15_y = d.char_px(0, 15)[1]
         canvas.blit(footer_surf, ((FRAME_W - footer_surf.get_width()) // 2, row15_y))
 
+    @staticmethod
+    def _target_label(name, stats):
+        """A puppet's real hostname (e.g. PUPPET-2), plus -N on a SPLITTER
+        Pi's screens (HIDEF-0, HIDEF-1); the short name until it answers."""
+        host = (stats or {}).get("hostname")
+        if not host:
+            return name.upper()
+        screen = split_screen(name)
+        return f"{host}-{screen}".upper() if screen is not None else host.upper()
+
     def _build_target_select_screen(self, canvas):
         """TARGET/hamburger overlay (2026-08-16) -- a flat picker over
         MONITOR_TARGETS (LOCAL/P1-P4/QUAD/HIDEF), styled like the app
@@ -2450,7 +2492,7 @@ class HealthApp:
                 label = self.hostname
             else:
                 stats, _fresh = self.remote_poller.get(name)
-                label = (stats or {}).get("hostname", name).upper()
+                label = self._target_label(name, stats)
             line = d._font.render(label, True, text_color)
             canvas.blit(line, (px_x, px_y))
             row += 1
