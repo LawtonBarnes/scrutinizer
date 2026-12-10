@@ -59,6 +59,11 @@ os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 
 import pygame  # noqa: E402  (must come after SDL env vars are set)
 
+try:
+    import kramer  # noqa: E402  KRAMER page (2026-12-10); needs python3-serial
+except ImportError:
+    kramer = None
+
 VERSION = "3.10"
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -320,7 +325,15 @@ CONTROL_PAGE_INDEX = 7
 # Left/Right rotation without renumbering everything else (page 0 is
 # still CPU, which Back relies on).
 SPLASH_PAGE_INDEX = 8
-PAGE_COUNT = 9
+# KRAMER (2026-12-10): routing table for the VS-606xl matrix, driven by
+# kramer.py over the FTDI serial port. Index 9 so nothing else renumbers;
+# PAGE_ORDER puts it right after the app menu in the Left/Right rotation.
+KRAMER_PAGE_INDEX = 9
+PAGE_COUNT = 10
+PAGE_ORDER = [0, 1, TEMPERATURE_PAGE_INDEX, PROCESSES_PAGE_INDEX, MENU_PAGE_INDEX,
+              KRAMER_PAGE_INDEX, SETTINGS_PAGE_INDEX, TARGET_SELECT_PAGE_INDEX,
+              CONTROL_PAGE_INDEX, SPLASH_PAGE_INDEX]
+KRAMER_REFRESH_SECONDS = 15  # full matrix re-read; front-panel presses arrive live in between
 SCREENSAVER_PAGES = [SPLASH_PAGE_INDEX, 0, 1, TEMPERATURE_PAGE_INDEX, PROCESSES_PAGE_INDEX]
 CONFIRM_KEYS = (ecodes.KEY_ENTER, ecodes.KEY_KPENTER, ecodes.BTN_LEFT, ecodes.BTN_MOUSE)
 PUPPET_POLL_TIMEOUT_SECONDS = 2
@@ -1227,6 +1240,7 @@ class HealthApp:
         self.current_page = 0
         self.hostname = socket.gethostname().upper()
         self.remote_poller = RemotePoller()
+        self._start_kramer()
         self.monitor_target = "LOCAL"  # set via the Select Target overlay -- "LOCAL" or a PUPPETS name
 
         # Settings-page state (2026-08-18). Persisted color choice loads
@@ -1366,6 +1380,8 @@ class HealthApp:
             self._build_temperature_page(canvas)
         elif self.current_page == PROCESSES_PAGE_INDEX:
             self._build_processes_page(canvas)
+        elif self.current_page == KRAMER_PAGE_INDEX:
+            self._build_kramer_page(canvas)
         else:
             self.build_health_canvas(canvas)  # dispatches to the menu page internally for MENU_PAGE_INDEX
         if self.power_dialog_active:
@@ -1577,6 +1593,115 @@ class HealthApp:
             canvas.blit(line_surf, (x, y))
 
             row += 1
+
+    def _start_kramer(self):
+        """Opens the Kramer VS-606xl (see kramer.py) and keeps its routing
+        fresh on a background thread -- a full re-read is ~20 serial
+        round trips (~1 s), too slow for the main loop. Front-panel
+        presses are reported by the switcher and land in kramer.video/
+        audio as they happen, between re-reads. Names come from
+        kramer.ini so the CRTs can move without a code change."""
+        self.kramer = None
+        self.kramer_names = None
+        if kramer is None:
+            return
+        port, inputs, outputs, audio_outputs = kramer.load_config()
+        self.kramer_names = (inputs, outputs, audio_outputs)
+        k = kramer.Kramer(port)
+        if not k.open():
+            self.kramer = k  # keeps .error for the page to show
+            return
+        self.kramer = k
+
+        def refresher():
+            while not self._quit_requested:
+                try:
+                    k.refresh()
+                except Exception as exc:  # never let the page thread die silently
+                    k.error = str(exc)
+                time.sleep(KRAMER_REFRESH_SECONDS)
+
+        threading.Thread(target=refresher, daemon=True).start()
+
+    def _kramer_source_app(self, name):
+        """What the source named `name` is running: a puppet's STRINGS
+        app, SCRUTE for MP itself, blank for anything else."""
+        if name == "MP":
+            return "SCRUTE"
+        if name not in dict(PUPPETS):
+            return ""
+        stats, fresh = self.remote_poller.get(name)
+        if not fresh or stats is None:
+            return "OFFLINE"
+        cmd = stats.get("app")
+        if not cmd:
+            return "NONE"
+        return next((label for _k, label, _d, c, *_ in APPS if c == cmd), cmd).upper()
+
+    def _build_kramer_page(self, canvas):
+        """KRAMER_PAGE_INDEX (2026-12-10) -- one row per Kramer OUTPUT
+        (a destination picks one input, an input can feed many), with the
+        video source + what it's running and the audio source ("=" when
+        it follows video, a dim dash on outputs whose audio jacks go
+        nowhere). MODE is machine-wide on the VS-606xl, so it sits in the
+        box, not per row. View-only for now."""
+        canvas.fill(BLACK)
+        d = self.display
+        headline_surf = d._label_font.render("KRAMER VS-606XL", True, PRIMARY_COLOR)
+        canvas.blit(headline_surf, ((FRAME_W - headline_surf.get_width()) // 2, d.char_px(0, 0)[1]))
+
+        k = self.kramer
+        if k is None or not k.online:
+            status, status_color = "SERIAL OFFLINE", WARNING_COLOR
+        elif k.last_rx and time.monotonic() - k.last_rx < KRAMER_REFRESH_SECONDS * 3:
+            status, status_color = "SERIAL OK", PRIMARY_COLOR
+        else:
+            status, status_color = "NO REPLY", WARNING_COLOR
+
+        box_row = 2
+        box_rows = d._height - box_row
+        d.draw_panel_frame(canvas, Panel(0, box_row, d._width, box_rows, "ROUTING", subtitle="BY METAL SHOP"))
+
+        def put(col, row, text, color=None):
+            canvas.blit(d._font.render(text, True, color or PRIMARY_COLOR), d.char_px(col, row))
+
+        mode = "?" if k is None or k.breakaway is None else ("BREAKAWAY" if k.breakaway else "AFV")
+        put(2, box_row + 2, f"MODE: {mode}")
+        put(d._width - 2 - len(status), box_row + 2, status, status_color)
+
+        COL_OUT, COL_DEST, COL_VID, COL_AUD = 2, 5, 22, 35
+        hdr = box_row + 4
+        for col, text in ((COL_OUT, "#"), (COL_DEST, "DESTINATION"), (COL_VID, "VIDEO"), (COL_AUD, "AUD")):
+            put(col, hdr, text)
+        if self.kramer_names is None:
+            put(2, hdr + 2, "KRAMER.PY NOT LOADED", WARNING_COLOR)
+            return
+        inputs, outputs, audio_outputs = self.kramer_names
+        dim = tuple(c // 3 for c in PRIMARY_COLOR)
+        for out in range(1, kramer.SIZE + 1):
+            row = hdr + out
+            put(COL_OUT, row, f"{out}")
+            put(COL_DEST, row, outputs[out].upper()[:COL_VID - COL_DEST - 1])
+            v = (k.video if k else {}).get(out)
+            a = (k.audio if k else {}).get(out)
+            if v is None:
+                vid = "?"
+            elif v == 0:
+                vid = "OFF"
+            else:
+                name = inputs.get(v, str(v))
+                vid = f"{name} {self._kramer_source_app(name)}".strip()
+            put(COL_VID, row, vid.upper()[:COL_AUD - COL_VID - 1])
+            if out not in audio_outputs:
+                put(COL_AUD, row, "-", dim)
+            elif a is None:
+                put(COL_AUD, row, "?")
+            elif a == v:
+                put(COL_AUD, row, "=")
+            else:
+                put(COL_AUD, row, ("OFF" if a == 0 else inputs.get(a, str(a))).upper()[:3])
+        if k is not None and k.error:
+            put(2, hdr + kramer.SIZE + 2, k.error.upper()[:d._width - 4], WARNING_COLOR)
 
     def _build_menu_page(self, canvas):
         """Page MENU_PAGE_INDEX -- selecting a row here acts on whichever
@@ -2146,9 +2271,11 @@ class HealthApp:
         paging here with Left/Right used to leave the cursor wherever
         it was last left, possibly stale/not matching the real current
         target)."""
+        pos = PAGE_ORDER.index(self.current_page)
         page = self.current_page
         for _ in range(PAGE_COUNT):
-            page = (page + direction) % PAGE_COUNT
+            pos = (pos + direction) % PAGE_COUNT
+            page = PAGE_ORDER[pos]
             if page == CONTROL_PAGE_INDEX and self.monitor_target == "LOCAL":
                 continue
             break
