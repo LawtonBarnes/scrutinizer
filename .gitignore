@@ -3,3 +3,4 @@ __pycache__/
 *.bak*
 settings.json
 splash.png
+kramer.ini
