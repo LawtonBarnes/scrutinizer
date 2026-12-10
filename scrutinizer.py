@@ -333,7 +333,7 @@ PAGE_COUNT = 10
 PAGE_ORDER = [0, 1, TEMPERATURE_PAGE_INDEX, PROCESSES_PAGE_INDEX, MENU_PAGE_INDEX,
               KRAMER_PAGE_INDEX, SETTINGS_PAGE_INDEX, TARGET_SELECT_PAGE_INDEX,
               CONTROL_PAGE_INDEX, SPLASH_PAGE_INDEX]
-KRAMER_MODES = ["AFV", "VIDEO", "AUDIO"]
+KRAMER_GREEN = (0x00, 0xFF, 0x00)  # purposeful color OK on MP since the PVM-1350 (2026-12-10)
 KRAMER_REFRESH_SECONDS = 15  # full matrix re-read; front-panel presses arrive live in between
 SCREENSAVER_PAGES = [SPLASH_PAGE_INDEX, 0, 1, TEMPERATURE_PAGE_INDEX, PROCESSES_PAGE_INDEX]
 CONFIRM_KEYS = (ecodes.KEY_ENTER, ecodes.KEY_KPENTER, ecodes.BTN_LEFT, ecodes.BTN_MOUSE)
@@ -1241,13 +1241,10 @@ class HealthApp:
         self.current_page = 0
         self.hostname = socket.gethostname().upper()
         self.remote_poller = RemotePoller()
-        # KRAMER page cursor: 0 = MODE row, 1-6 = outputs. kramer_edit is
-        # None when browsing, else the pending value (an input number, or a
-        # KRAMER_MODES name on the MODE row). kramer_layer = which side a
-        # take switches: AFV (both), VIDEO, or AUDIO.
+        # KRAMER page cursor: output row 1-6. kramer_edit is None when
+        # browsing, else the pending input number (0 = OFF).
         self.kramer_cursor = 1
         self.kramer_edit = None
-        self.kramer_layer = "AFV"
         self._kramer_last_ok = 0.0
         self._start_kramer()
         self.monitor_target = "LOCAL"  # set via the Select Target overlay -- "LOCAL" or a PUPPETS name
@@ -1649,27 +1646,20 @@ class HealthApp:
             return "NONE"
         return next((label for _k, label, _d, c, *_ in APPS if c == cmd), cmd).upper()
 
-    def _kramer_mode(self):
-        """AFV when the switcher is in audio-follow-video, else whichever
-        side (VIDEO/AUDIO) this page is switching in breakaway."""
-        k = self.kramer
-        if k is None or k.breakaway is None:
-            return "?"
-        if not k.breakaway:
-            return "AFV"
-        return self.kramer_layer if self.kramer_layer != "AFV" else "VIDEO"
-
-    def _kramer_highlight(self, canvas, row):
+    def _kramer_invert(self, canvas, col, row, text):
+        """Inverted cell -- only text the remote can change gets this."""
         d = self.display
-        x, y = d.char_px(1, row)
-        gap = 4  # same inset as the app menu's highlight
-        pygame.draw.rect(canvas, PRIMARY_COLOR, (x + gap, y - 2, (d._width - 2) * d._char_w - 2 * gap, d._char_h + 2))
+        x, y = d.char_px(col, row)
+        pygame.draw.rect(canvas, PRIMARY_COLOR, (x - 3, y - 2, len(text) * d._char_w + 6, d._char_h + 2))
+        canvas.blit(d._font.render(text, True, BLACK), (x, y))
 
     def _handle_kramer_keycode(self, code):
-        """Up/Down picks MODE or an output. OK starts editing that row;
-        while editing, Left/Right cycle the pending value (shown <in
-        brackets>), OK takes it, BACK cancels. Left/Right only page away
-        when not editing (see handle_keycode)."""
+        """Up/Down picks an output row. OK starts editing its source (PI
+        cell, shown <in brackets>); Left/Right cycle it, OK takes it,
+        BACK cancels. Every take switches video AND audio together --
+        the user never splits them, so there's no AFV/breakaway mode
+        here. Left/Right only page away when not editing (see
+        handle_keycode)."""
         k = self.kramer
         if code in CONFIRM_KEYS:
             now = time.time()
@@ -1678,158 +1668,112 @@ class HealthApp:
             self._kramer_last_ok = now
         if self.kramer_edit is None:
             if code == ecodes.KEY_UP:
-                self.kramer_cursor = (self.kramer_cursor - 1) % (kramer.SIZE + 1)
+                self.kramer_cursor = (self.kramer_cursor - 2) % kramer.SIZE + 1
             elif code == ecodes.KEY_DOWN:
-                self.kramer_cursor = (self.kramer_cursor + 1) % (kramer.SIZE + 1)
+                self.kramer_cursor = self.kramer_cursor % kramer.SIZE + 1
             elif code in CONFIRM_KEYS:
                 if k is None or not k.online:
                     return False
-                if self.kramer_cursor == 0:
-                    self.kramer_edit = self._kramer_mode() if self._kramer_mode() in KRAMER_MODES else "AFV"
-                else:
-                    mode = self._kramer_mode()
-                    self.kramer_layer = mode if mode in KRAMER_MODES else "AFV"
-                    table = k.audio if self.kramer_layer == "AUDIO" else k.video
-                    self.kramer_edit = table.get(self.kramer_cursor, 0)
+                self.kramer_edit = k.video.get(self.kramer_cursor, 0)
             elif code == ecodes.KEY_BACK:
                 self.current_page = 0
             else:
                 return False
             return True
 
-        # editing
         if code in (ecodes.KEY_LEFT, ecodes.KEY_RIGHT):
             step = 1 if code == ecodes.KEY_RIGHT else -1
-            if self.kramer_cursor == 0:
-                i = KRAMER_MODES.index(self.kramer_edit)
-                self.kramer_edit = KRAMER_MODES[(i + step) % len(KRAMER_MODES)]
-            else:
-                # inputs 1..SIZE then 0 (OFF), wrapping
-                order = list(range(1, kramer.SIZE + 1)) + [0]
-                i = order.index(self.kramer_edit) if self.kramer_edit in order else 0
-                self.kramer_edit = order[(i + step) % len(order)]
+            order = list(range(1, kramer.SIZE + 1)) + [0]  # inputs, then OFF
+            i = order.index(self.kramer_edit) if self.kramer_edit in order else 0
+            self.kramer_edit = order[(i + step) % len(order)]
         elif code in CONFIRM_KEYS:
-            self._kramer_take()
+            k, inp, out = self.kramer, self.kramer_edit, self.kramer_cursor
+            self.kramer_edit = None
+            if k is not None:
+                k.switch(inp, out, video=True, audio=True)
+                # Optimistic; the switcher's reply frames and the next
+                # background re-read correct anything that didn't take.
+                k.video[out] = k.audio[out] = inp
         elif code == ecodes.KEY_BACK:
             self.kramer_edit = None
         else:
             return False
         return True
 
-    def _kramer_take(self):
-        k, value = self.kramer, self.kramer_edit
-        self.kramer_edit = None
-        if k is None:
-            return
-        if self.kramer_cursor == 0:
-            self.kramer_layer = value
-            k.set_breakaway(value != "AFV")
-            k.breakaway = value != "AFV"
-            return
-        out = self.kramer_cursor
-        video = self.kramer_layer in ("AFV", "VIDEO")
-        audio = self.kramer_layer in ("AFV", "AUDIO")
-        k.switch(value, out, video=video, audio=audio)
-        # Optimistic: the switcher's own reply frames confirm it, and the
-        # next background re-read corrects anything that didn't take.
-        if video:
-            k.video[out] = value
-        if audio:
-            k.audio[out] = value
-
     def _build_kramer_page(self, canvas):
-        """KRAMER_PAGE_INDEX (2026-12-10) -- one row per Kramer OUTPUT
-        (a destination picks one input, an input can feed many), with the
-        video source + what it's running and the audio source ("=" when
-        it follows video, a dim dash on outputs whose audio jacks go
-        nowhere). MODE is machine-wide on the VS-606xl, so it sits in the
-        box, not per row. View-only for now."""
+        """KRAMER_PAGE_INDEX (2026-12-10), headed SIGNAL CHAIN -- one row
+        per Kramer output, read left to right as the signal flows:
+        source (PI) -> Kramer button (#) -> monitor -> what the source is
+        running -> V/A status. Rows never move (the monitor at the end of
+        the cable doesn't); rerouting changes only the PI cell, the one
+        thing the remote can edit. Box title is the serial status in
+        green/red. Names come from kramer.ini."""
         canvas.fill(BLACK)
         d = self.display
-        headline_surf = d._label_font.render("KRAMER VS-606XL", True, PRIMARY_COLOR)
-        canvas.blit(headline_surf, ((FRAME_W - headline_surf.get_width()) // 2, d.char_px(0, 0)[1]))
+        head = d._label_font.render("SIGNAL CHAIN", True, PRIMARY_COLOR)
+        canvas.blit(head, ((FRAME_W - head.get_width()) // 2, d.char_px(0, 0)[1]))
 
         k = self.kramer
-        if k is None or not k.online:
-            status, status_color = "SERIAL OFFLINE", WARNING_COLOR
-        elif k.last_rx and time.monotonic() - k.last_rx < KRAMER_REFRESH_SECONDS * 3:
-            status, status_color = "SERIAL OK", PRIMARY_COLOR
-        else:
-            status, status_color = "NO REPLY", WARNING_COLOR
-
+        ok = (k is not None and k.online and k.last_rx
+              and time.monotonic() - k.last_rx < KRAMER_REFRESH_SECONDS * 3)
+        title, title_color = ("RS232 OK", KRAMER_GREEN) if ok else ("NO RS232", STATUS_RED)
         box_row = 2
         box_rows = d._height - box_row
-        d.draw_panel_frame(canvas, Panel(0, box_row, d._width, box_rows, "ROUTING", subtitle="BY METAL SHOP"))
+        d.draw_panel_frame(canvas, Panel(0, box_row, d._width, box_rows, title, subtitle="BY METAL SHOP"))
+        # Recolor the title the frame just drew in PRIMARY_COLOR.
+        tx, ty = d.char_px(4, box_row)
+        pygame.draw.rect(canvas, BLACK, (tx, ty, len(title) * d._char_w, d._char_h))
+        canvas.blit(d._font.render(title, True, title_color), (tx, ty))
 
         def put(col, row, text, color=None):
             canvas.blit(d._font.render(text, True, color or PRIMARY_COLOR), d.char_px(col, row))
 
-        if self.kramer_cursor == 0:
-            self._kramer_highlight(canvas, box_row + 2)
-        if self.kramer_cursor == 0 and self.kramer_edit is not None:
-            mode = f"<{self.kramer_edit}>"
-        else:
-            mode = self._kramer_mode()
-        put(2, box_row + 2, f"MODE: {mode}", BLACK if self.kramer_cursor == 0 else None)
-        put(d._width - 2 - len(status), box_row + 2, status, BLACK if self.kramer_cursor == 0 else status_color)
-
-        COL_OUT, COL_DEST, COL_VID, COL_AUD = 2, 5, 22, 35
-        hdr = box_row + 4
-        for col, text in ((COL_OUT, "#"), (COL_DEST, "DESTINATION"), (COL_VID, "VIDEO"), (COL_AUD, "AUD")):
+        COL_PI, COL_NUM, COL_MON, COL_APP, COL_V, COL_A = 2, 8, 10, 22, 35, 37
+        hdr = box_row + 2
+        for col, text in ((COL_PI, "PI"), (COL_NUM, "#"), (COL_MON, "MONITOR"), (COL_APP, "APP"),
+                          (COL_V, "V"), (COL_A, "A")):
             put(col, hdr, text)
         if self.kramer_names is None:
-            put(2, hdr + 2, "KRAMER.PY NOT LOADED", WARNING_COLOR)
+            put(2, hdr + 2, "KRAMER.PY NOT LOADED", STATUS_RED)
             return
         inputs, outputs, audio_outputs = self.kramer_names
-        dim = tuple(c // 3 for c in PRIMARY_COLOR)
         editing = self.kramer_edit is not None
         for out in range(1, kramer.SIZE + 1):
-            row = hdr + 1 + out
-            if self.kramer_cursor == out:
-                self._kramer_highlight(canvas, row)
-            fg = BLACK if self.kramer_cursor == out else None
-            dim_fg = BLACK if self.kramer_cursor == out else dim
-
-            def put(col, r, text, color=None, _fg=fg):
-                canvas.blit(d._font.render(text, True, _fg or color or PRIMARY_COLOR), d.char_px(col, r))
-            put(COL_OUT, row, f"{out}")
-            put(COL_DEST, row, outputs[out].upper()[:COL_VID - COL_DEST - 1])
+            row = hdr + out
+            selected = self.kramer_cursor == out
             v = (k.video if k else {}).get(out)
             a = (k.audio if k else {}).get(out)
-            pending = editing and self.kramer_cursor == out
-            if pending and self.kramer_layer != "AUDIO":
+            if selected and editing:
                 v = self.kramer_edit
-                if self.kramer_layer == "AFV":
-                    a = v
-            if pending and self.kramer_layer == "AUDIO":
-                a = self.kramer_edit
             if v is None:
-                vid = "?"
+                src, app = "?", ""
             elif v == 0:
-                vid = "OFF"
+                src, app = "--", ""
             else:
-                name = inputs.get(v, str(v))
-                vid = f"{name} {self._kramer_source_app(name)}".strip()
-            if pending and self.kramer_layer != "AUDIO":
-                vid = "<" + ("OFF" if v == 0 else inputs.get(v, str(v))) + ">"
-            put(COL_VID, row, vid.upper()[:COL_AUD - COL_VID - 1])
-            if pending and self.kramer_layer == "AUDIO":
-                put(COL_AUD - 1, row, "<" + ("OFF" if a == 0 else inputs.get(a, str(a))).upper()[:3] + ">")
-            elif out not in audio_outputs:
-                put(COL_AUD, row, "-", dim_fg)
-            elif a is None:
-                put(COL_AUD, row, "?")
-            elif a == v:
-                put(COL_AUD, row, "=")
+                src = inputs.get(v, str(v)).upper()
+                app = self._kramer_source_app(inputs.get(v, ""))
+            if selected:
+                self._kramer_invert(canvas, COL_PI, row, f"<{src}>" if editing else src)
             else:
-                put(COL_AUD, row, ("OFF" if a == 0 else inputs.get(a, str(a))).upper()[:3])
-        foot = hdr + kramer.SIZE + 2  # last free row above the bottom border
+                put(COL_PI, row, src)
+            put(COL_NUM, row, str(out))
+            put(COL_MON, row, outputs[out].upper()[:COL_APP - COL_MON - 1])
+            put(COL_APP, row, app[:COL_V - COL_APP - 1])
+            put(COL_V, row, "V" if v else "-")
+            if out not in audio_outputs or not a:
+                put(COL_A, row, "-")
+            else:
+                # Red A = audio from a different source than the picture
+                # (only possible via the Kramer's own front panel now).
+                put(COL_A, row, "A", PRIMARY_COLOR if (editing and selected) or a == v else STATUS_RED)
+
+        foot = hdr + kramer.SIZE + 2
         if editing:
             hint = "LEFT/RIGHT  OK=TAKE  BACK=CANCEL"
-            canvas.blit(d._font.render(hint, True, PRIMARY_COLOR),
+            canvas.blit(d._font.render(hint, True, KRAMER_GREEN),
                         ((FRAME_W - d._font.size(hint)[0]) // 2, d.char_px(0, foot)[1]))
         elif k is not None and k.error:
-            canvas.blit(d._font.render(k.error.upper()[:d._width - 4], True, WARNING_COLOR), d.char_px(2, foot))
+            put(2, foot, k.error.upper()[:d._width - 4], STATUS_RED)
 
     def _build_menu_page(self, canvas):
         """Page MENU_PAGE_INDEX -- selecting a row here acts on whichever
