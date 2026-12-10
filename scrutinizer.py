@@ -1646,16 +1646,16 @@ class HealthApp:
             return "NONE"
         return next((label for _k, label, _d, c, *_ in APPS if c == cmd), cmd).upper()
 
-    def _kramer_invert(self, canvas, col, row, text):
+    def _kramer_invert(self, canvas, col, row, text, fill):
         """Inverted cell -- only text the remote can change gets this."""
         d = self.display
         x, y = d.char_px(col, row)
-        pygame.draw.rect(canvas, PRIMARY_COLOR, (x - 3, y - 2, len(text) * d._char_w + 6, d._char_h + 2))
+        pygame.draw.rect(canvas, fill, (x - 3, y - 2, len(text) * d._char_w + 6, d._char_h + 2))
         canvas.blit(d._font.render(text, True, BLACK), (x, y))
 
     def _handle_kramer_keycode(self, code):
         """Up/Down picks an output row. OK starts editing its source (PI
-        cell, shown <in brackets>); Left/Right cycle it, OK takes it,
+        cell, inverted green while editing); Left/Right cycle it, OK takes it,
         BACK cancels. Every take switches video AND audio together --
         the user never splits them, so there's no AFV/breakaway mode
         here. Left/Right only page away when not editing (see
@@ -1728,7 +1728,7 @@ class HealthApp:
         def put(col, row, text, color=None):
             canvas.blit(d._font.render(text, True, color or PRIMARY_COLOR), d.char_px(col, row))
 
-        COL_PI, COL_NUM, COL_MON, COL_APP, COL_V, COL_A = 2, 8, 10, 22, 35, 37
+        COL_PI, COL_NUM, COL_MON, COL_APP, COL_V, COL_A = 2, 5, 7, 19, 35, 37
         hdr = box_row + 2
         for col, text in ((COL_PI, "PI"), (COL_NUM, "#"), (COL_MON, "MONITOR"), (COL_APP, "APP"),
                           (COL_V, "V"), (COL_A, "A")):
@@ -1750,10 +1750,11 @@ class HealthApp:
             elif v == 0:
                 src, app = "--", ""
             else:
-                src = inputs.get(v, str(v)).upper()
+                src = inputs.get(v, str(v)).upper()[:2]
                 app = self._kramer_source_app(inputs.get(v, ""))
             if selected:
-                self._kramer_invert(canvas, COL_PI, row, f"<{src}>" if editing else src)
+                # Orange = selected; green (matching the help line) = editing.
+                self._kramer_invert(canvas, COL_PI, row, src, KRAMER_GREEN if editing else PRIMARY_COLOR)
             else:
                 put(COL_PI, row, src)
             put(COL_NUM, row, str(out))
