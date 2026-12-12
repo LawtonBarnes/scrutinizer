@@ -216,11 +216,11 @@ def is_extra_screen(name):
     return (split_screen(name) or 0) > 0
 
 # Apps that bring companions along (2026-11-28): assigning AIR METAL to
-# QUAD also puts EXITROW on P1 (port) and P3 (starboard), the side
-# windows level with the wall. A companion already running its app is
+# QUAD also puts EXITROW on P2 (port) and P4 (starboard), the side
+# windows (moved from P1/P3 2026-12-12). A companion already running its app is
 # left alone (a re-assign would restart it).
 COMPANIONS = {
-    ("QUAD", "airmetal"): [("P1", "exitrow"), ("P3", "exitrow")],
+    ("QUAD", "airmetal"): [("P2", "exitrow"), ("P4", "exitrow")],
 }
 
 # Keycodes forwarded live to a puppet's running app in control mode (see
@@ -763,7 +763,7 @@ APPS = [
     # to hardware-check. Private repo: deployed by its own deploy.sh, not
     # sync-fleet.sh.
     ("11", "SPORTATORIUM", "Ole Miss highlight wall", "sportatorium", "/opt/sportatorium/common.py", None),
-    # AIR METAL's side windows, on P1 (port) and P3 (starboard). Lives in
+    # AIR METAL's side windows, on P2 (port) and P4 (starboard). Lives in
     # the airmetal repo (/opt/airmetal), VERSION literal in exitrow.py.
     ("12", "EXITROW", "AIR METAL side windows", "exitrow", "/opt/airmetal/exitrow.py", None),
 ]
