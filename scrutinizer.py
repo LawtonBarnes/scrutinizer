@@ -64,7 +64,7 @@ try:
 except ImportError:
     kramer = None
 
-VERSION = "3.11"
+VERSION = "3.12"
 
 BASE_DIR = Path(__file__).resolve().parent
 FONT_PATH = BASE_DIR / "VCR_OSD_MONO_1.001.ttf"
