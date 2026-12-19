@@ -94,6 +94,7 @@ and P3, unless they're already running it.
 - [LOUDNESS](https://github.com/LawtonBarnes/loudness) -- audio spectrum visualizer
 - WEATHERSTAR 4000 -- current conditions (not a separate repo, built on [ws4kp](https://github.com/netbymatt/ws4kp))
 - [CHANNEL 38](https://github.com/LawtonBarnes/channel38) -- Ole Miss sports/news ticker
+- [CHANNEL 18](https://github.com/LawtonBarnes/channel18) -- Texscan SpectraGen 3-style bulletin board
 - [bebop](https://github.com/LawtonBarnes/bebop) -- iPod-style MP3 player
 - [JOAN JET](https://github.com/LawtonBarnes/joanjett) -- ADS-B flight radar (needs an RTL-SDR dongle)
 

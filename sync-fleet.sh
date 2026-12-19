@@ -30,7 +30,7 @@
 # Usage: ./sync-fleet.sh
 set -uo pipefail
 
-APP_NAMES="bars loudness bebop channel38 tvdinner joanjett weatherstar spacetruckin airmetal thunderstruck identify"
+APP_NAMES="bars loudness bebop channel38 channel18 tvdinner joanjett weatherstar spacetruckin airmetal thunderstruck identify"
 
 # Apps that live in another app's repo: assigned app -> its /opt repo. A
 # pull of that repo restarts the app too.

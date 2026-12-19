@@ -64,7 +64,7 @@ try:
 except ImportError:
     kramer = None
 
-VERSION = "3.12"
+VERSION = "3.13"
 
 BASE_DIR = Path(__file__).resolve().parent
 FONT_PATH = BASE_DIR / "VCR_OSD_MONO_1.001.ttf"
@@ -766,6 +766,7 @@ APPS = [
     # AIR METAL's side windows, on P2 (port) and P4 (starboard). Lives in
     # the airmetal repo (/opt/airmetal), VERSION literal in exitrow.py.
     ("12", "EXITROW", "AIR METAL side windows", "exitrow", "/opt/airmetal/exitrow.py", None),
+    ("13", "CHANNEL 18", "SpectraGen bulletin board", "channel18", "/opt/channel18/channel18.py", check_internet),
 ]
 
 # IDENTIFY (2026-11-03) -- the menu's last row, after APPS. Unlike an
