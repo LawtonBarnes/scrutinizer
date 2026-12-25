@@ -1,0 +1,17 @@
+#!/bin/bash
+# Keeps MP's music share (/mnt/bebop) connected. It's an automount, so it
+# only retries when something opens it -- after an MP outage it stayed down
+# until BEBOP was used (2026-12-25). Run every minute by music-share.timer.
+M=/mnt/bebop
+MP=$(awk -v m="$M" '$2 == m {split($1, a, "/"); print a[3]}' /etc/fstab)
+[ -n "$MP" ] || exit 0
+works() { timeout 20 ls "$M" >/dev/null 2>&1 && mountpoint -q "$M"; }
+# MP down or WiFi stalled: leave everything alone, try again next minute.
+timeout 5 bash -c "exec 3<>/dev/tcp/$MP/445" 2>/dev/null || exit 0
+works && exit 0
+# MP answers but the share doesn't: drop any stale mount and start fresh.
+if findmnt -rn -t cifs "$M" >/dev/null; then umount -l -t cifs "$M"; fi
+systemctl reset-failed mnt-bebop.mount 2>/dev/null
+systemctl restart mnt-bebop.automount
+if works; then echo "music share reconnected"; else echo "music share still down"; fi
+exit 0

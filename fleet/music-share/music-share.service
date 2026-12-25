@@ -1,0 +1,6 @@
+[Unit]
+Description=Reconnect MP's music share if it dropped
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/music-share-check
