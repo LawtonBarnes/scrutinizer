@@ -36,6 +36,7 @@ an Ac font here would double-correct. Re-check this once ever run on real
 composite/CRT output where that stretch may not happen at all.
 """
 import fcntl
+import http.client
 import json
 import os
 import re
@@ -787,7 +788,12 @@ IDENTIFY_LABEL = "IDENTIFY"
 IDENTIFY_FONT_PATH = BASE_DIR / "RobotoMono-Bold.ttf"
 IDENTIFY_BARS_PATH = BASE_DIR / "img" / "BARS_SD.png"  # 720x480, same as BARS's own
 IDENTIFY_TIMEOUT_SECONDS = 15 * 60
-IDENTIFY_REQUEST_TIMEOUT_SECONDS = 1.5
+# Long because HIDEF's WiFi can stall for seconds (2026-12-25); the
+# senders run in the background, so nothing on MP waits for it.
+IDENTIFY_REQUEST_TIMEOUT_SECONDS = 10
+IDENTIFY_RETRY_SECONDS = 1  # between tries to a host that didn't answer
+IDENTIFY_GIVE_UP_SECONDS = 15 * 60  # by then STRINGS has ended IDENTIFY itself
+IDENTIFY_CONFIRM_SECONDS = 3  # see _identify_sender
 IDENTIFY_INFO_REFRESH_SECONDS = 5
 IDENTIFY_COLOR_NAMES = ["orange", "green", "white"]  # STRINGS/identify.py names, parallel to COLOR_SCHEMES
 IDENTIFY_LABEL_SIZE = 350
@@ -1271,7 +1277,11 @@ class HealthApp:
         self.identify_active = False
         self.identify_page = 1
         self.identify_last_input = 0.0
-        self.identify_failures = {}  # PUPPETS name -> reason, for hosts the last broadcast didn't reach
+        self.identify_failures = {}  # PUPPETS name -> reason, for hosts not reached (yet)
+        self.identify_dirty = False  # identify_failures changed since the last draw
+        self._identify_lock = threading.Lock()
+        self._identify_request = None  # (POST body, when asked) -- the newest one
+        self._identify_senders = set()  # PUPPETS names with a sender thread running
         self.identify_info = None
         self.identify_info_at = 0.0
         self._identify_fonts = {}
@@ -2055,42 +2065,69 @@ class HealthApp:
     # --- IDENTIFY (see IDENTIFY_ROW) -------------------------------------
 
     def _broadcast_identify(self, on):
-        """POSTs /identify to every PUPPETS host in parallel (an offline
-        one costs IDENTIFY_REQUEST_TIMEOUT_SECONDS once, not per host)
-        and records the ones it didn't reach."""
+        """Tells every PUPPETS host to show the current page (or stop).
+        Returns at once: each host has a background sender that keeps
+        trying until that host has the latest request, so one slow or
+        missing Pi never holds up the remote or the other screens."""
         body = {"on": on}
         if on:
             body.update(page=self.identify_page,
                         color=IDENTIFY_COLOR_NAMES[self.color_scheme_index])
-        data = json.dumps(body).encode()
-        failures = {}
+        with self._identify_lock:
+            self._identify_request = (json.dumps(body).encode(), time.monotonic())
+            for name, ip in PUPPETS:
+                if name not in self._identify_senders:
+                    self._identify_senders.add(name)
+                    threading.Thread(target=self._identify_sender, args=(name, ip), daemon=True).start()
 
-        def send(name, ip):
+    def _identify_sender(self, name, ip):
+        """One host's sender (2026-12-25). Only one request is in flight
+        at a time and each try sends whatever is newest, so pages flipped
+        past during a stall are skipped. If a try timed out, it may still
+        reach the host late and undo a newer one, so the final request is
+        repeated once after a pause."""
+        confirm = False
+        while True:
+            with self._identify_lock:
+                request = self._identify_request
+            data, asked_at = request
+            failure, answered = None, True
             try:
                 req = urllib.request.Request(
                     f"http://{ip}:{puppet_port(name)}/identify", data=data,
                     headers={"Content-Type": "application/json"}, method="POST")
-                urllib.request.urlopen(req, timeout=IDENTIFY_REQUEST_TIMEOUT_SECONDS)
+                urllib.request.urlopen(req, timeout=IDENTIFY_REQUEST_TIMEOUT_SECONDS).close()
             except urllib.error.HTTPError as exc:
-                failures[name] = "NOT INSTALLED" if exc.code == 409 else f"REJECTED {exc.code}"
-            except OSError:
-                failures[name] = "UNREACHABLE"
-
-        threads = [threading.Thread(target=send, args=(name, ip), daemon=True) for name, ip in PUPPETS]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.identify_failures = failures
+                failure = "NOT INSTALLED" if exc.code == 409 else f"REJECTED {exc.code}"
+            except (OSError, http.client.HTTPException) as exc:
+                failure, answered = "UNREACHABLE", False
+                if "timed out" in str(exc):
+                    confirm = True
+            with self._identify_lock:
+                failures = {k: v for k, v in self.identify_failures.items() if k != name}
+                if failure:
+                    failures[name] = failure
+                if failures != self.identify_failures:
+                    self.identify_failures = failures
+                    self.identify_dirty = True
+                if request is self._identify_request:
+                    expired = time.monotonic() - asked_at > IDENTIFY_GIVE_UP_SECONDS
+                    if expired or (answered and not confirm):
+                        self._identify_senders.discard(name)
+                        return
+            if not answered:
+                time.sleep(IDENTIFY_RETRY_SECONDS)
+            elif confirm and request is self._identify_request:
+                confirm = False
+                time.sleep(IDENTIFY_CONFIRM_SECONDS)
 
     def start_identify(self):
         self.identify_active = True
         self.identify_page = 1
         self.identify_last_input = time.time()
         self.identify_info = None
-        self.render()  # MP's own label first, then the broadcast
-        self._broadcast_identify(True)
         self.render()
+        self._broadcast_identify(True)
 
     def stop_identify(self):
         self.identify_active = False
@@ -2149,6 +2186,7 @@ class HealthApp:
             for line in lines:
                 canvas.blit(f.render(line, True, PRIMARY_COLOR), (box.x + (box.w - block_w) // 2, y))
                 y += step
+        self.identify_dirty = False
         if self.identify_failures:
             # Hosts the broadcast missed, along the bottom in the
             # dashboard font so it never reads as part of a label.
@@ -2899,8 +2937,8 @@ class HealthApp:
                     if now - self.identify_last_input >= IDENTIFY_TIMEOUT_SECONDS:
                         self.stop_identify()
                         last_input_time = now
-                    elif self.identify_page == 2 and now - self.identify_info_at >= IDENTIFY_INFO_REFRESH_SECONDS:
-                        self.render()  # picks up a USB device plugged in mid-cabling
+                    elif self.identify_dirty or self.identify_page == 2 and now - self.identify_info_at >= IDENTIFY_INFO_REFRESH_SECONDS:
+                        self.render()  # an unreached-hosts change, or a USB device plugged in mid-cabling
                 elif not self.power_dialog_active and now - last_input_time >= SCREENSAVER_IDLE_SECONDS:
                     self.screensaver_active = True
                     self.screensaver_index = 0
