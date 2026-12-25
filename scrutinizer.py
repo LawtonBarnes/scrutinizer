@@ -181,7 +181,10 @@ PUPPETS = [
     # MP's perspective now. No other special-casing needed anywhere --
     # RemotePoller/assign_to_puppet/_send_relay_key are all already
     # fully generic over PUPPETS.
-    ("QUAD", "192.168.68.71"),
+    # QUAD-0 = HDMI0, the 2x2 wall; QUAD-1 = HDMI1, a second screen via
+    # SPLITTER (2026-12-25), the same arrangement as HIDEF below.
+    ("QUAD-0", "192.168.68.71"),
+    ("QUAD-1", "192.168.68.71"),
     # HIDEF (2026-11-09): Pi 5 on the Samsung TX-T3092WH HD CRT, its
     # own rolling cart. A regular puppet, like QUAD.
     # SPLITTER (2026-11-28): HIDEF's two HDMI ports are two puppets --
@@ -202,7 +205,7 @@ def puppet_port(name):
 
 
 # Pis running SPLITTER: their PUPPETS entries are <HOST>-<screen>.
-SPLITTER_HOSTS = {"HIDEF"}
+SPLITTER_HOSTS = {"HIDEF", "QUAD"}
 
 
 def split_screen(name):
@@ -221,7 +224,7 @@ def is_extra_screen(name):
 # windows (moved from P1/P3 2026-12-12). A companion already running its app is
 # left alone (a re-assign would restart it).
 COMPANIONS = {
-    ("QUAD", "airmetal"): [("P2", "exitrow"), ("P4", "exitrow")],
+    ("QUAD-0", "airmetal"): [("P2", "exitrow"), ("P4", "exitrow")],
 }
 
 # Keycodes forwarded live to a puppet's running app in control mode (see
@@ -2715,7 +2718,7 @@ class HealthApp:
 
     def _build_target_select_screen(self, canvas):
         """TARGET/hamburger overlay (2026-08-16) -- a flat picker over
-        MONITOR_TARGETS (LOCAL/P1-P4/QUAD/HIDEF), styled like the app
+        MONITOR_TARGETS (LOCAL/P1-P4/QUAD-N/HIDEF-N), styled like the app
         menu's box but simpler: one row per machine, no version/hardware
         columns, since machines don't have those the way apps do.
         Selecting a row hands off to _handle_target_select_keycode."""
