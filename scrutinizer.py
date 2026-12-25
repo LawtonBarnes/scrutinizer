@@ -769,13 +769,12 @@ APPS = [
     ("13", "CHANNEL 18", "SpectraGen bulletin board", "channel18", "/opt/channel18/channel18.py", check_internet),
 ]
 
-# IDENTIFY (2026-11-03) -- the menu's last row, after APPS. Unlike an
+# IDENTIFY (2026-11-03) -- a menu row sorted in among the APPS. Unlike an
 # app row it ignores the selected target: it broadcasts STRINGS's
 # /identify to every PUPPETS host at once (each shows its own label via
 # /opt/identify) and turns MP's own screen into MP's label. Right/Down
 # steps forward and Left/Up back through page 1 (big short name), page 2
-# (full info) and page 3 (MOCKUP: each puppet's full-screen design mockup
-# from /opt/identify/mockups; MP just keeps its label) on every screen
+# (full info) and page 3 (SMPTE bars; MP shows BARS's SD ones) on every screen
 # together; BACK or Home ends it everywhere. The draw code
 # below mirrors identify.py's rather than importing it (no-shared-library
 # convention). Ends itself after IDENTIFY_TIMEOUT_SECONDS without a key,
@@ -786,6 +785,7 @@ IDENTIFY_PAGE_COUNT = 3
 APPS_BY_CMD = {app[3]: app for app in APPS}
 IDENTIFY_LABEL = "IDENTIFY"
 IDENTIFY_FONT_PATH = BASE_DIR / "RobotoMono-Bold.ttf"
+IDENTIFY_BARS_PATH = BASE_DIR / "img" / "BARS_SD.png"  # 720x480, same as BARS's own
 IDENTIFY_TIMEOUT_SECONDS = 15 * 60
 IDENTIFY_REQUEST_TIMEOUT_SECONDS = 1.5
 IDENTIFY_INFO_REFRESH_SECONDS = 5
@@ -2119,7 +2119,12 @@ class HealthApp:
     def _build_identify_screen(self, canvas):
         canvas.fill(BLACK)
         rect = canvas.get_rect()
-        if self.identify_page in (1, 3):  # MP has no mockup of its own on page 3
+        if self.identify_page == 3:
+            img = pygame.image.load(str(IDENTIFY_BARS_PATH))
+            if img.get_size() != rect.size:
+                img = pygame.transform.smoothscale(img, rect.size)
+            canvas.blit(img, (0, 0))
+        elif self.identify_page == 1:
             surf = self._identify_font(IDENTIFY_LABEL_SIZE).render("MP", True, PRIMARY_COLOR)
             ink = surf.get_bounding_rect()
             canvas.blit(surf, ((rect.w - ink.w) // 2 - ink.x, (rect.h - ink.h) // 2 - ink.y))
@@ -2166,12 +2171,14 @@ class HealthApp:
     def _menu_rows(self):
         """(row ids, selected index) for the app menu (2026-12-25): the
         current target's apps alphabetically by label, leaving out any
-        that aren't installed there, then IDENTIFY. The selection is
+        that aren't installed there, with IDENTIFY sorted in among
+        them. The selection is
         kept as a row id, not an index, since the rows differ per
         target; one that isn't in this target's list falls to the top."""
         status = self._current_hardware_status()
-        rows = [app[3] for app in sorted(APPS, key=lambda app: app[1])
-                if status.get(app[3]) != "not_installed"] + [IDENTIFY_ROW]
+        labels = {app[3]: app[1] for app in APPS if status.get(app[3]) != "not_installed"}
+        labels[IDENTIFY_ROW] = IDENTIFY_LABEL
+        rows = sorted(labels, key=labels.get)
         return rows, rows.index(self.selected) if self.selected in rows else 0
 
     def _show_not_ready_message(self, cmd, hw_status="hardware_not_found"):
