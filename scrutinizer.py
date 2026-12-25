@@ -64,7 +64,7 @@ try:
 except ImportError:
     kramer = None
 
-VERSION = "3.13"
+VERSION = "3.14"
 
 BASE_DIR = Path(__file__).resolve().parent
 FONT_PATH = BASE_DIR / "VCR_OSD_MONO_1.001.ttf"
@@ -781,9 +781,9 @@ APPS = [
 # convention). Ends itself after IDENTIFY_TIMEOUT_SECONDS without a key,
 # the same timeout STRINGS uses, so nothing is left labeled if MP walks
 # away or goes down.
-IDENTIFY_ROW = len(APPS)
+IDENTIFY_ROW = "identify"  # menu-row id, alongside the APPS commands
 IDENTIFY_PAGE_COUNT = 3
-MENU_ITEM_COUNT = len(APPS) + 1
+APPS_BY_CMD = {app[3]: app for app in APPS}
 IDENTIFY_LABEL = "IDENTIFY"
 IDENTIFY_FONT_PATH = BASE_DIR / "RobotoMono-Bold.ttf"
 IDENTIFY_TIMEOUT_SECONDS = 15 * 60
@@ -848,7 +848,6 @@ def identify_wrap(lines, cols):
 
 
 HW_STATUS_LABELS = {
-    "not_installed": "NOT INSTALLED HERE",
     "hardware_not_found": "HARDWARE NOT FOUND",
     # SPLITTER screen 1+ (2026-11-28): the app can't draw on that port
     "not_compatible": "NOT COMPATIBLE",
@@ -1258,7 +1257,7 @@ class HealthApp:
         self.settings_selected = self.color_scheme_index  # cursor on the Settings page -- see _cycle_page's reset-on-landing
 
         # App-menu screen state.
-        self.selected = 0
+        self.selected = None  # menu row id (app cmd or IDENTIFY_ROW); see _menu_rows
         self._last_activation_time = 0.0  # debounces _activate_menu_selection -- see MENU_ACTIVATION_DEBOUNCE_SECONDS
         self.hardware_status = {}
         self.refresh_hardware_status()
@@ -1834,23 +1833,23 @@ class HealthApp:
         end_row = box_row + box_rows - 1  # the box's bottom border row
 
         # One row per app, two when it has a readiness warning (see
-        # row_height below). Scrolls once that outgrows the box
-        # (2026-10-14, SKY made 8 apps -- MP's own LOCAL menu, with 4+
-        # NOT INSTALLED HERE rows, no longer fit): the first app shown is
-        # the earliest one that still keeps the selection on screen.
-        heights = [1 if hardware_status.get(app[3], "ready") == "ready" else 2 for app in APPS] + [1]  # + IDENTIFY
+        # row_height below). Scrolls once that outgrows the box: the
+        # first app shown is the earliest one that still keeps the
+        # selection on screen.
+        rows, selected_idx = self._menu_rows()
+        heights = [1 if hardware_status.get(cmd, "ready") == "ready" else 2 for cmd in rows]
         first = 0
-        while first < self.selected and sum(heights[first:self.selected + 1]) > end_row - start_row:
+        while first < selected_idx and sum(heights[first:selected_idx + 1]) > end_row - start_row:
             first += 1
 
         row = start_row
-        for idx in range(first, MENU_ITEM_COUNT):
+        for idx in range(first, len(rows)):
             if row + heights[idx] > end_row:
                 break
-            selected = idx == self.selected
+            selected = idx == selected_idx
             text_color = BLACK if selected else PRIMARY_COLOR
 
-            if idx == IDENTIFY_ROW:
+            if rows[idx] == IDENTIFY_ROW:
                 highlight_x, px_y = d.char_px(1, row)
                 if selected:
                     HIGHLIGHT_GAP = 4
@@ -1861,7 +1860,7 @@ class HealthApp:
                 row += 1
                 continue
 
-            _key, label, _desc, cmd, script_path, _hw_check = APPS[idx]
+            _key, label, _desc, cmd, script_path, _hw_check = APPS_BY_CMD[rows[idx]]
             # A remote target's own STRINGS-reported `versions` field
             # (2026-08-23) reflects what's actually installed *there* --
             # reading script_path locally would only ever show MP's own
@@ -2164,6 +2163,17 @@ class HealthApp:
         stats, _fresh = self.remote_poller.get(self.monitor_target)
         return (stats or {}).get("hardware") or {}
 
+    def _menu_rows(self):
+        """(row ids, selected index) for the app menu (2026-12-25): the
+        current target's apps alphabetically by label, leaving out any
+        that aren't installed there, then IDENTIFY. The selection is
+        kept as a row id, not an index, since the rows differ per
+        target; one that isn't in this target's list falls to the top."""
+        status = self._current_hardware_status()
+        rows = [app[3] for app in sorted(APPS, key=lambda app: app[1])
+                if status.get(app[3]) != "not_installed"] + [IDENTIFY_ROW]
+        return rows, rows.index(self.selected) if self.selected in rows else 0
+
     def _show_not_ready_message(self, cmd, hw_status="hardware_not_found"):
         canvas = pygame.Surface((FRAME_W, FRAME_H))
         canvas.fill(BLACK)
@@ -2209,10 +2219,11 @@ class HealthApp:
         if now - self._last_activation_time < MENU_ACTIVATION_DEBOUNCE_SECONDS:
             return
         self._last_activation_time = now
-        if self.selected == IDENTIFY_ROW:
+        rows, selected_idx = self._menu_rows()
+        cmd = rows[selected_idx]
+        if cmd == IDENTIFY_ROW:
             self.start_identify()
             return
-        cmd = APPS[self.selected][3]
         hw_status = self._current_hardware_status().get(cmd, "ready")
         if hw_status != "ready":
             self._show_not_ready_message(cmd, hw_status)
@@ -2758,9 +2769,11 @@ class HealthApp:
         if code == ecodes.KEY_BACK:
             self.current_page = 0
         elif code == ecodes.KEY_UP:
-            self.selected = (self.selected - 1) % MENU_ITEM_COUNT
+            rows, idx = self._menu_rows()
+            self.selected = rows[(idx - 1) % len(rows)]
         elif code == ecodes.KEY_DOWN:
-            self.selected = (self.selected + 1) % MENU_ITEM_COUNT
+            rows, idx = self._menu_rows()
+            self.selected = rows[(idx + 1) % len(rows)]
         elif code in (ecodes.KEY_ENTER, ecodes.KEY_KPENTER, ecodes.BTN_LEFT, ecodes.BTN_MOUSE):
             self._activate_menu_selection()
             return False  # already rendered
